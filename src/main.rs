@@ -1,125 +1,175 @@
+use std::num::ParseIntError;
+
 use interpreter_backend::{
     compile_program,
-    ir::*,
+    ir::{self, *},
     type_system::{Constraint, Type},
 };
-use untwine::parser;
+use parsall::format::{Format, Whitespace};
+use parsall::*;
 
-parser! {
-    sep = #[" \t\r"]+;
-    lbsep = #{|c| c.is_ascii_whitespace() || *c == ';'}+;
-    comma = sep? "," sep?;
+pub struct Vivid;
+impl Format for Vivid {
+    type Input = str;
+    type Context = ();
+}
 
-    int: num=<'0'-'9'+> -> Expr { Expr::Int(num.parse().unwrap()) }
-    ident: name=<{|c| c.is_ascii_alphabetic()}+> -> Ident { name.into() }
-    var: name=ident typ=(sep? ":" sep? typ)? -> Variable {
-        let constraint = typ.map(Constraint::Concrete).unwrap_or_default();
-        Variable { name, typ: constraint }
+impl Whitespace for Vivid {
+    type Whitespace = OpSep;
+}
+
+parsers! {
+    #![format(Vivid)]
+
+    pub OpSep { [' ', '\t', '\r'].rep_opt().silent() }
+    pub Sep { [' ', '\t', '\r'].rep() }
+    LB "';'" { char_filter(|c| c.is_whitespace() || c == ';').rep() }
+    Comma { ','.pad() }
+
+    Int -> ir::Expr, ParseIntError {
+        @s=('0'..='9').rep().slice() => Ok(ir::Expr::Int(str::parse(s)?))
     }
-    typ = match {
-        "Int" => Type::Int,
-        "Bool" => Type::Bool,
-    } -> Type;
 
-    nested_expr = "(" sep? expr sep? ")" -> Expr;
-    negated_term: '-' sep? expr=term -> Expr { Expr::Neg(expr.into()) }
+    Ident -> ir::Ident {
+        char_filter(|c| c.is_alphabetic()).label("ident").rep().slice().map(Into::into)
+    }
 
-    term: term=(negated_term | nested_expr | int | #[convert(Expr::Var)] ident) sep? invokes=tuple$(sep?)* -> Expr {
-        let mut term = term;
-        let mut invokes = invokes;
-        while let Some(invoke) = invokes.pop() {
-            term = Expr::FunctionCall { func: term.into(), args: invoke }
+    Var -> Variable {
+        @name=Ident, @typ=(':', OpSep, Typ).opt().pad() => {
+            let constraint = typ.map(Constraint::Concrete).unwrap_or_default();
+            Variable { name, typ: constraint }
         }
-        term
     }
 
-    cmp_op = match {
-        ">=" => Operation::Gte,
-        "<=" => Operation::Lte,
-        "==" => Operation::Eq,
-        "<" => Operation::Lt,
-        ">" => Operation::Gt,
-    } -> Operation;
+    Typ -> Type {
+        "Int" => Type::Int;
+        "Bool" => Type::Bool;
+    }
 
-    block: "{" lbsep? stmts=stmt$lbsep* trailing=<lbsep?> "}" -> Block {
-        let mut stmts = stmts;
-        if !trailing.contains(";") {
-            let last = stmts.pop();
-            let eval = if let Some(Stmt::Expr(last)) = last {
-                Some(last.into())
+    NestedExpr -> ir::Expr {
+        Expr.pad().wrap("(", ")")
+    }
+
+    NegatedTerm -> ir::Expr {
+        '-', OpSep, @expr=Term => ir::Expr::Neg(expr.into())
+    }
+
+    Tuple -> Vec<ir::Expr> {
+        Expr.delim_by_opt(Comma).collect().pad().wrap("(", ")")
+    }
+
+    Term -> ir::Expr {
+        @term=or!(NegatedTerm, NestedExpr, Int, Ident.map(ir::Expr::Var)),
+        OpSep,
+        @invokes=Tuple.delim_by_opt(OpSep).collect()
+        => {
+            let mut term = term;
+            let mut invokes: Vec<_> = invokes;
+            while let Some(invoke) = invokes.pop() {
+                term = ir::Expr::FunctionCall { func: term.into(), args: invoke }
+            }
+            term
+        }
+    }
+
+    CmpOp -> ir::Operation {
+        ">=" => ir::Operation::Gte;
+        "<=" => ir::Operation::Lte;
+        "==" => ir::Operation::Eq;
+        "<" => ir::Operation::Lt;
+        ">" => ir::Operation::Gt;
+    }
+
+    Block -> ir::Block {
+        '{', LB.opt(), @stmts=Stmt.delim_by_opt(LB).collect(), @trailing=LB.opt().slice(), '}' => {
+            let mut stmts: Vec<_> = stmts;
+            if !trailing.contains(";") {
+                let last = stmts.pop();
+                let eval = if let Some(ir::Stmt::Expr(last)) = last {
+                    Some(last.into())
+                } else {
+                    stmts.extend(last);
+                    None
+                };
+                ir::Block { stmts, eval }
             } else {
-                stmts.extend(last);
-                None
-            };
-            Block { stmts, eval }
-        } else {
-            Block { stmts, eval: None }
+                ir::Block { stmts, eval: None }
+            }
         }
     }
 
-    if_stmt: "if" lbsep expr=expr lbsep? block=block -> Stmt { Stmt::If(expr, block) }
-
-    if_else_expr: "if" lbsep expr=expr lbsep? if_case=block lbsep? "else" lbsep? else_case=block -> Expr {
-        Expr::IfElse(expr.into(), if_case, else_case)
+    IfStmt -> ir::Stmt {
+        "if", LB, @expr=Expr, LB.opt(), @block=Block => ir::Stmt::If(expr, block)
     }
 
-    cmp: first=add rest=(sep? cmp_op sep? add)* -> Expr {
-        rest.into_iter().fold(first, |l, (op, r)| Expr::BinOp(op, l.into(), r.into()))
-    }
-
-    add: first=mul rest=(sep? ["+-"] sep? mul)* -> Expr {
-        rest.into_iter().fold(first, |l, (op, r)| {
-            let op = if op == '+' {Operation::Add} else {Operation::Sub};
-            Expr::BinOp(op, l.into(), r.into())
-        })
-    }
-
-    mul: first=term rest=(sep? ["*/"] sep? term)* -> Expr {
-        rest.into_iter().fold(first, |l, (op, r)| {
-            let op = if op == '*' {Operation::Mul} else {Operation::Div};
-            Expr::BinOp(op, l.into(), r.into())
-        })
-    }
-
-    tuple = "(" sep? expr$comma* sep? ")" -> Vec<Expr>;
-
-    expr = (if_else_expr | #[not] "if" cmp) -> Expr;
-
-    stmt = match {
-        "print" sep val=expr => Stmt::Print(val.into()),
-        "input" sep name=ident => Stmt::Input(name),
-        "let" sep name=ident sep '=' sep val=expr => Stmt::Declare(name, val),
-        name=ident sep '=' sep val=expr => Stmt::Assign(name, val),
-        expr=expr => Stmt::Expr(expr),
-        if_stmt=if_stmt => if_stmt,
-    } -> Stmt;
-
-    args = "(" lbsep? var$comma* lbsep? ")" -> Vec<Variable>;
-    return_type: typ=("->" lbsep? typ)? -> Constraint {
-        typ.map(Constraint::Concrete).unwrap_or_default()
-    }
-    function: "fn" sep name=ident lbsep? args=args lbsep? ret=return_type lbsep? body=block -> FunctionDef {
-        let signature = FunctionSignature { ret, args: args.into() };
-
-        FunctionDef {
-            name,
-            signature,
-            body
+    IfElseExpr -> ir::Expr {
+        "if", LB, @expr=Expr, LB.opt(), @if_case=Block, LB.opt(), "else", LB.opt(), @else_case=Block => {
+            ir::Expr::IfElse(expr.into(), if_case, else_case)
         }
     }
 
-    lb = (sep? #["\n;"] sep?)+;
-    pub program = lb? function$lb* lb? -> Vec<FunctionDef>;
+    Cmp -> ir::Expr {
+        Add.delim_by(CmpOp.pad()).reduce(|l, op, r| ir::Expr::BinOp(op, l.into(), r.into()))
+    }
+
+    Add -> ir::Expr {
+        Mul.delim_by(['+', '-'].pad()).reduce(|l, op, r| {
+            let op = if op == '+' {ir::Operation::Add} else {ir::Operation::Sub};
+            ir::Expr::BinOp(op, l.into(), r.into())
+        })
+    }
+
+    Mul -> ir::Expr {
+        Term.delim_by(['*', '/'].pad()).reduce(|l, op, r| {
+            let op = if op == '*' {ir::Operation::Mul} else {ir::Operation::Div};
+            ir::Expr::BinOp(op, l.into(), r .into())
+        })
+    }
+
+    Expr -> ir::Expr {
+        IfElseExpr; ("if".not(), Cmp)
+    }
+
+    Stmt -> ir::Stmt {
+        "print", Sep, @val=Expr => ir::Stmt::Print(val.into());
+        "input", Sep, @name=Ident => ir::Stmt::Input(name);
+        "let", Sep, @name=Ident, '='.pad(), @val=Expr => ir::Stmt::Declare(name, val);
+        @name=Ident, '='.pad(), @val=Expr => ir::Stmt::Assign(name, val);
+        Expr.map(ir::Stmt::Expr);
+        IfStmt;
+    }
+
+    Args -> Vec<Variable> {
+        (LB.opt(), Var.delim_by_opt(Comma).collect(), LB.opt()).wrap("(", ")")
+    }
+
+    ReturnType -> Constraint {
+        @typ=("->", LB.opt(), Typ).opt() => typ.map(Constraint::Concrete).unwrap_or_default()
+    }
+
+    Function -> FunctionDef {
+        "fn", Sep, @name=Ident, @args=Args.pad(), LB.opt(), @ret=ReturnType, LB.opt(), @body=Block => {
+            let signature = FunctionSignature { ret, args: args.into() };
+            FunctionDef { name, signature, body }
+        }
+    }
+
+    Program -> Vec<FunctionDef> {
+        LB.opt(), Function.delim_by_opt(LB).collect(), LB.opt()
+    }
 }
 
 fn main() {
     let src = include_str!("../test.viv");
-    let parsed = untwine::parse_pretty(program, src, Default::default());
+    let parsed = Program.try_match_full(src);
     match parsed {
         Ok(funcs) => {
             let mut vm = compile_program(funcs).unwrap();
             vm.run();
         }
-        Err(err) => println!("{err}"),
+        Err(err) => {
+            let err = parsall::pretty::pretty(err, src);
+            println!("{err}");
+        }
     }
 }

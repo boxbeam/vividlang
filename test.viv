@@ -13,4 +13,5 @@ fn f() {
 
 fn main() {
 	print fib(30)
+	1 +
 }
