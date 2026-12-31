@@ -1,8 +1,8 @@
 use std::num::ParseIntError;
 
 use interpreter_backend::{
+    ast::{self, *},
     compile_program,
-    ir::{self, *},
     type_system::{Constraint, Type},
 };
 use parsall::format::{Format, Whitespace};
@@ -26,11 +26,11 @@ parsers! {
     LB "';'" { char_filter(|c| c.is_whitespace() || c == ';').rep() }
     Comma { ','.pad() }
 
-    Int -> ir::Expr, ParseIntError {
-        @s=('0'..='9').rep().slice() => Ok(ir::Expr::Int(str::parse(s)?))
+    Int -> ast::Expr, ParseIntError {
+        @s=('0'..='9').rep().slice() => Ok(ast::Expr::Int(str::parse(s)?))
     }
 
-    Ident -> ir::Ident {
+    Ident -> ast::Ident {
         char_filter(|c| c.is_alphabetic()).label("ident").rep().slice().map(Into::into)
     }
 
@@ -46,95 +46,92 @@ parsers! {
         "Bool" => Type::Bool;
     }
 
-    NestedExpr -> ir::Expr {
+    NestedExpr -> ast::Expr {
         Expr.pad().wrap("(", ")")
     }
 
-    NegatedTerm -> ir::Expr {
-        '-', OpSep, @expr=Term => ir::Expr::Neg(expr.into())
+    NegatedTerm -> ast::Expr {
+        '-', OpSep, @expr=Term => ast::Expr::Neg(expr.into())
     }
 
-    Tuple -> Vec<ir::Expr> {
+    Tuple -> Vec<ast::Expr> {
         Expr.delim_by_opt(Comma).collect().pad().wrap("(", ")")
     }
 
-    Term -> ir::Expr {
-        @term=or!(NegatedTerm, NestedExpr, Int, Ident.map(ir::Expr::Var)),
+    Term -> ast::Expr {
+        @term=or!(NegatedTerm, NestedExpr, Int, Ident.map(ast::Expr::Var)),
         OpSep,
         @invokes=Tuple.delim_by_opt(OpSep).collect()
         => {
             let mut term = term;
             let mut invokes: Vec<_> = invokes;
             while let Some(invoke) = invokes.pop() {
-                term = ir::Expr::FunctionCall { func: term.into(), args: invoke }
+                term = ast::Expr::FunctionCall { func: term.into(), args: invoke }
             }
             term
         }
     }
 
-    CmpOp -> ir::Operation {
-        ">=" => ir::Operation::Gte;
-        "<=" => ir::Operation::Lte;
-        "==" => ir::Operation::Eq;
-        "<" => ir::Operation::Lt;
-        ">" => ir::Operation::Gt;
+    CmpOp -> ast::Operation {
+        ">=" => ast::Operation::Gte;
+        "<=" => ast::Operation::Lte;
+        "==" => ast::Operation::Eq;
+        "<" => ast::Operation::Lt;
+        ">" => ast::Operation::Gt;
     }
 
-    Block -> ir::Block {
+    Block -> ast::Block {
         '{', LB.opt(), @stmts=Stmt.delim_by_opt(LB).collect(), @trailing=LB.opt().slice(), '}' => {
             let mut stmts: Vec<_> = stmts;
             if !trailing.contains(";") {
                 let last = stmts.pop();
-                let eval = if let Some(ir::Stmt::Expr(last)) = last {
+                let eval = if let Some(ast::Stmt::Expr(last)) = last {
                     Some(last.into())
                 } else {
                     stmts.extend(last);
                     None
                 };
-                ir::Block { stmts, eval }
+                ast::Block { stmts, eval }
             } else {
-                ir::Block { stmts, eval: None }
+                ast::Block { stmts, eval: None }
             }
         }
     }
 
-    IfStmt -> ir::Stmt {
-        "if", LB, @expr=Expr, LB.opt(), @block=Block => ir::Stmt::If(expr, block)
+    IfStmt -> ast::Stmt {
+        "if", LB, @expr=Expr, LB.opt(), @block=Block => ast::Stmt::If(expr, block)
     }
 
-    IfElseExpr -> ir::Expr {
+    IfElseExpr -> ast::Expr {
         "if", LB, @expr=Expr, LB.opt(), @if_case=Block, LB.opt(), "else", LB.opt(), @else_case=Block => {
-            ir::Expr::IfElse(expr.into(), if_case, else_case)
+            ast::Expr::IfElse(expr.into(), if_case, else_case)
         }
     }
 
-    Cmp -> ir::Expr {
-        Add.delim_by(CmpOp.pad()).reduce(|l, op, r| ir::Expr::BinOp(op, l.into(), r.into()))
+    Cmp -> ast::Expr {
+        Add.delim_by(CmpOp.pad()).reduce(|l, op, r| ast::Expr::BinOp(op, l.into(), r.into()))
     }
 
-    Add -> ir::Expr {
-        Mul.delim_by(pmatch!{ '+' => ir::Operation::Add; '-' => ir::Operation::Sub }.pad())
-        .reduce(|l, op, r| {
-            ir::Expr::BinOp(op, l.into(), r.into())
-        })
+    Add -> ast::Expr {
+        Mul.delim_by(pmatch!{ '+' => ast::Operation::Add; '-' => ast::Operation::Sub }.pad())
+            .reduce(|l, op, r|  ast::Expr::BinOp(op, l.into(), r.into()) )
     }
 
-    Mul -> ir::Expr {
-        Term.delim_by(pmatch! { '*' => ir::Operation::Mul; '/' => ir::Operation::Div }.pad()).reduce(|l, op, r| {
-            ir::Expr::BinOp(op, l.into(), r .into())
-        })
+    Mul -> ast::Expr {
+        Term.delim_by(pmatch! { '*' => ast::Operation::Mul; '/' => ast::Operation::Div }.pad())
+            .reduce(|l, op, r|  ast::Expr::BinOp(op, l.into(), r .into()) )
     }
 
-    Expr -> ir::Expr {
+    Expr -> ast::Expr {
         IfElseExpr; ("if".not(), Cmp)
     }
 
-    Stmt -> ir::Stmt {
-        "print", Sep, @val=Expr => ir::Stmt::Print(val.into());
-        "input", Sep, @name=Ident => ir::Stmt::Input(name);
-        "let", Sep, @name=Ident, '='.pad(), @val=Expr => ir::Stmt::Declare(name, val);
-        @name=Ident, '='.pad(), @val=Expr => ir::Stmt::Assign(name, val);
-        Expr.map(ir::Stmt::Expr);
+    Stmt -> ast::Stmt {
+        "print", Sep, @val=Expr => ast::Stmt::Print(val.into());
+        "input", Sep, @name=Ident => ast::Stmt::Input(name);
+        "let", Sep, @name=Ident, '='.pad(), @val=Expr => ast::Stmt::Declare(name, val);
+        @name=Ident, '='.pad(), @val=Expr => ast::Stmt::Assign(name, val);
+        Expr.map(ast::Stmt::Expr);
         IfStmt;
     }
 

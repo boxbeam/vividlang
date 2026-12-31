@@ -1,6 +1,6 @@
 use std::{marker::PhantomData, rc::Rc};
 
-use crate::{ir::Operation, vm::StackGuard};
+use crate::{ast::Operation, vm::StackGuard};
 
 fn transmute<T, V>(val: T) -> V
 where

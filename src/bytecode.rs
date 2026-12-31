@@ -1,6 +1,6 @@
 use crate::{
     compile::{self, Dest},
-    ir::{Block, Expr, FunctionDef, Stmt},
+    ast::{Block, Expr, FunctionDef, Stmt},
     registry::{Id, Registry, to_id},
     scope::{GlobalValue, Location},
     type_system::{Constraint, FunctionLayout, Type, TypeError, TypeKey, TypeSolver, type_key},

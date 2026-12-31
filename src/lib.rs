@@ -1,8 +1,8 @@
 use std::collections::BTreeMap;
 
+pub mod ast;
 mod bytecode;
 mod compile;
-pub mod ir;
 mod registry;
 pub mod scope;
 pub mod type_system;
@@ -11,8 +11,8 @@ pub mod vm;
 pub use type_system::ResolveError;
 
 use crate::{
+    ast::FunctionDef,
     bytecode::BytecodeEmitter,
-    ir::FunctionDef,
     registry::Id,
     scope::{GlobalScope, GlobalValue, NameResolver},
     type_system::{FunctionLayout, TypeError, TypeSolver},

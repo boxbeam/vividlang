@@ -1,7 +1,7 @@
 use std::fmt::Debug;
 use std::{collections::HashMap, rc::Rc};
 
-use crate::ir::{Block, Expr, FunctionDef, Stmt};
+use crate::ast::{Block, Expr, FunctionDef, Stmt};
 use crate::registry::Id;
 use crate::type_system::ResolveError;
 use crate::{

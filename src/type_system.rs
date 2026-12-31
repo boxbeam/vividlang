@@ -5,7 +5,7 @@ use std::{
 
 use crate::{
     bytecode::StackLayout,
-    ir::{Block, Expr, FunctionDef, Operation, Stmt},
+    ast::{Block, Expr, FunctionDef, Operation, Stmt},
     registry::{Id, Registry},
     scope::{GlobalKey, GlobalValue, Location},
 };
