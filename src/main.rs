@@ -113,15 +113,14 @@ parsers! {
     }
 
     Add -> ir::Expr {
-        Mul.delim_by(['+', '-'].pad()).reduce(|l, op, r| {
-            let op = if op == '+' {ir::Operation::Add} else {ir::Operation::Sub};
+        Mul.delim_by(pmatch!{ '+' => ir::Operation::Add; '-' => ir::Operation::Sub }.pad())
+        .reduce(|l, op, r| {
             ir::Expr::BinOp(op, l.into(), r.into())
         })
     }
 
     Mul -> ir::Expr {
-        Term.delim_by(['*', '/'].pad()).reduce(|l, op, r| {
-            let op = if op == '*' {ir::Operation::Mul} else {ir::Operation::Div};
+        Term.delim_by(pmatch! { '*' => ir::Operation::Mul; '/' => ir::Operation::Div }.pad()).reduce(|l, op, r| {
             ir::Expr::BinOp(op, l.into(), r .into())
         })
     }
